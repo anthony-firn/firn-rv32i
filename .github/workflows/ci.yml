@@ -20,7 +20,7 @@ concurrency:
 env:
   RISCV_FORMAL_COMMIT: c992aa61fdfe0846c5ed90324c596202a1c69b76  # YosysHQ/riscv-formal main, 2026-07-15
   RISCV_TESTS_COMMIT: 77a23fc344f6c89305c95d58aa4cf959f7d014b0   # riscv-software-src/riscv-tests master, 2026-12-04
-  FORMAL_SHARDS: 4
+  FORMAL_SHARDS: 2
 
 jobs:
   lint:
@@ -41,7 +41,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [0, 1, 2, 3]
+        shard: [0, 1]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -92,6 +92,25 @@ jobs:
           python3 scripts/formal_summary.py formal-*.tsv > summary.md || status=$?
           cat summary.md | tee -a "$GITHUB_STEP_SUMMARY"
           exit $status
+
+  formal-mutants:
+    name: riscv-formal negative controls (injected bugs)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: YosysHQ/riscv-formal
+          ref: ${{ env.RISCV_FORMAL_COMMIT }}
+          path: riscv-formal
+          persist-credentials: false
+      - uses: ./.github/actions/oss-cad-suite
+      - run: make formal-mutants RISCV_FORMAL=riscv-formal
+      - if: always()
+        run: cat mutants.md >> "$GITHUB_STEP_SUMMARY" || true
 
   riscv-tests:
     name: riscv-tests rv32ui (Icarus Verilog)

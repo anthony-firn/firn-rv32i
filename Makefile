@@ -10,7 +10,7 @@ RTL       := rtl/firn_rv32i.v
 SW_CFLAGS := -march=rv32i -mabi=ilp32 -O2 -ffreestanding -nostdlib -nostartfiles \
              -Wall -Wextra -Werror -ffunction-sections
 
-.PHONY: lint program riscv-tests formal-gen formal fpga-ice40 fpga-ecp5 clean
+.PHONY: lint program riscv-tests formal-gen formal formal-mutants fpga-ice40 fpga-ecp5 clean
 
 lint:
 	verilator --lint-only -Wall --top-module firn_rv32i $(RTL)
@@ -50,6 +50,10 @@ formal-gen:
 # Run every check (or CHECKS="..."), then fail unless each one reports PASS.
 formal: formal-gen
 	scripts/formal_run.sh $(RISCV_FORMAL)/cores/firn_rv32i/checks $(CHECKS)
+
+# Negative controls: inject known bugs and require the matching check to fail.
+formal-mutants:
+	scripts/formal_mutants.sh $(RISCV_FORMAL)
 
 fpga-ice40: $(BUILD)/program.hex
 	cd $(BUILD) && yosys -q -l yosys-ice40.log \

@@ -1,20 +1,32 @@
 // firn_rv32i: a small RV32I core, machine mode only.
 //
-// Micro-architecture
-//   * One instruction executes per cycle (state EXEC). Instruction memory is
-//     synchronous: the core drives imem_addr with the address of the NEXT
-//     instruction, and the memory returns it on imem_rdata in the next cycle.
-//     The memory's output register is the fetch stage, so this is a two-stage
-//     fetch/execute design with no fetch buffer.
-//   * Branches and jumps resolve in EXEC and feed the next fetch address
-//     directly, so there are no control hazards and no branch penalty.
-//   * Data memory is synchronous too. A load spends one extra cycle (state
-//     LOAD) waiting for dmem_rdata and writes the register file from it.
-//     Nothing else executes during that cycle, so there is no load-use hazard.
-//   * There is no Zicsr and no trap vector. Any exception (illegal
-//     instruction, misaligned load/store/jump target) and ECALL/EBREAK stop the
-//     core: it enters state HALT, raises `halted`, and reports an mcause-style
-//     code on `halt_cause`.
+// Three-stage pipeline, built around synchronous (block) RAMs:
+//
+//   IF  The core drives imem_addr; the instruction memory returns the word on
+//       imem_rdata in the next cycle. The memory's output register is the
+//       IF/ID pipeline register.
+//   ID  The instruction on imem_rdata addresses the register file, which is
+//       also a synchronous RAM: its rs1/rs2 values appear in the next cycle,
+//       when the instruction has moved to EX.
+//   EX  Decode, ALU, branch resolution, load/store, register write-back.
+//
+// Hazards
+//   * Register read-after-write: the register file is read at the same clock
+//     edge at which the instruction in EX writes back, so the RAM returns the
+//     old value. The written value is captured in a forwarding register at
+//     that edge and selected in EX instead. Older writes are already in the
+//     RAM, so no other bypass is needed.
+//   * Control: IF fetches sequentially. A taken branch or jump in EX sends its
+//     target straight to imem_addr and turns the wrong-path instruction in ID
+//     into a bubble: one cycle of penalty.
+//   * Loads: data memory is synchronous, so a load stays in EX for a second
+//     cycle (state LOAD) and writes back from dmem_rdata. ID holds, and
+//     re-reads the register file (with forwarding) at the end of that cycle.
+//
+// There is no Zicsr and no trap vector. Any exception (illegal instruction,
+// misaligned load, store or jump target) and ECALL/EBREAK stop the core: it
+// enters state HALT, raises `halted` and reports an mcause-style code on
+// `halt_cause`.
 //
 // When FIRN_RVFI is defined the core also drives the RISC-V Formal Interface
 // (RVFI, one retirement channel) for YosysHQ riscv-formal.
@@ -69,30 +81,40 @@ module firn_rv32i #(
 `endif
 );
 
-    localparam [1:0] S_EXEC = 2'd0;
-    localparam [1:0] S_LOAD = 2'd1;
+    localparam [1:0] S_RUN  = 2'd0;  // EX executes (or holds a bubble)
+    localparam [1:0] S_LOAD = 2'd1;  // second EX cycle of a load
     localparam [1:0] S_HALT = 2'd2;
 
-    reg [1:0]  state;
-    reg [31:0] pc;
-    reg [3:0]  halt_cause_q;
+    reg [1:0] state;
+    reg [3:0] halt_cause_q;
 
     // ------------------------------------------------------------------
-    // Decode
+    // ID: the instruction on imem_rdata, fetched from id_pc
     // ------------------------------------------------------------------
-    wire [31:0] insn   = imem_rdata;
-    wire [6:0]  opcode = insn[6:0];
-    wire [4:0]  rd     = insn[11:7];
-    wire [2:0]  funct3 = insn[14:12];
-    wire [4:0]  rs1    = insn[19:15];
-    wire [4:0]  rs2    = insn[24:20];
-    wire [6:0]  funct7 = insn[31:25];
+    reg  [31:0] id_pc;
+    wire [31:0] id_pc_plus4 = id_pc + 32'd4;
+    wire [4:0]  id_rs1      = imem_rdata[19:15];
+    wire [4:0]  id_rs2      = imem_rdata[24:20];
 
-    wire [31:0] imm_i = {{20{insn[31]}}, insn[31:20]};
-    wire [31:0] imm_s = {{20{insn[31]}}, insn[31:25], insn[11:7]};
-    wire [31:0] imm_b = {{19{insn[31]}}, insn[31], insn[7], insn[30:25], insn[11:8], 1'b0};
-    wire [31:0] imm_u = {insn[31:12], 12'b0};
-    wire [31:0] imm_j = {{11{insn[31]}}, insn[31], insn[19:12], insn[20], insn[30:21], 1'b0};
+    // ------------------------------------------------------------------
+    // EX: pipeline register and decode
+    // ------------------------------------------------------------------
+    reg         ex_valid;
+    reg  [31:0] ex_insn;
+    reg  [31:0] ex_pc;
+
+    wire [6:0]  opcode = ex_insn[6:0];
+    wire [4:0]  rd     = ex_insn[11:7];
+    wire [2:0]  funct3 = ex_insn[14:12];
+    wire [4:0]  rs1    = ex_insn[19:15];
+    wire [4:0]  rs2    = ex_insn[24:20];
+    wire [6:0]  funct7 = ex_insn[31:25];
+
+    wire [31:0] imm_i = {{20{ex_insn[31]}}, ex_insn[31:20]};
+    wire [31:0] imm_s = {{20{ex_insn[31]}}, ex_insn[31:25], ex_insn[11:7]};
+    wire [31:0] imm_b = {{19{ex_insn[31]}}, ex_insn[31], ex_insn[7], ex_insn[30:25], ex_insn[11:8], 1'b0};
+    wire [31:0] imm_u = {ex_insn[31:12], 12'b0};
+    wire [31:0] imm_j = {{11{ex_insn[31]}}, ex_insn[31], ex_insn[19:12], ex_insn[20], ex_insn[30:21], 1'b0};
 
     wire op_lui    = opcode == 7'b0110111;
     wire op_auipc  = opcode == 7'b0010111;
@@ -104,8 +126,8 @@ module firn_rv32i #(
     wire op_imm    = opcode == 7'b0010011;
     wire op_reg    = opcode == 7'b0110011;
     wire op_fence  = opcode == 7'b0001111;
-    wire is_ecall  = insn == 32'h0000_0073;
-    wire is_ebreak = insn == 32'h0010_0073;
+    wire is_ecall  = ex_insn == 32'h0000_0073;
+    wire is_ebreak = ex_insn == 32'h0010_0073;
 
     // Exactly the RV32I encodings (plus FENCE.I) are legal. FENCE and
     // FENCE.I ignore their reserved fields, as the spec requires.
@@ -124,11 +146,33 @@ module firn_rv32i #(
         | is_ecall | is_ebreak;
 
     // ------------------------------------------------------------------
-    // Register file: 31 x 32-bit, x0 reads as zero
+    // Register file: 32 x 32-bit synchronous RAM (block RAM on FPGAs),
+    // read with the ID instruction's register numbers, written from EX.
+    // x0 is never written and reads as zero.
     // ------------------------------------------------------------------
-    reg  [31:0] regs [0:31];
-    wire [31:0] rs1_val = (rs1 == 5'd0) ? 32'd0 : regs[rs1];
-    wire [31:0] rs2_val = (rs2 == 5'd0) ? 32'd0 : regs[rs2];
+    wire        wb_we;
+    wire [31:0] wb_val;
+
+    (* ram_style = "block" *) reg [31:0] regs [0:31];
+    reg  [31:0] rf_rdata1, rf_rdata2;
+    always @(posedge clk) begin
+        if (wb_we)
+            regs[rd] <= wb_val;
+        rf_rdata1 <= regs[id_rs1];
+        rf_rdata2 <= regs[id_rs2];
+    end
+
+    // Bypass for the write that happens at the same edge as the read.
+    reg        fwd1, fwd2;
+    reg [31:0] fwd_val;
+    always @(posedge clk) begin
+        fwd1    <= wb_we && rd == id_rs1;
+        fwd2    <= wb_we && rd == id_rs2;
+        fwd_val <= wb_val;
+    end
+
+    wire [31:0] rs1_val = (rs1 == 5'd0) ? 32'd0 : fwd1 ? fwd_val : rf_rdata1;
+    wire [31:0] rs2_val = (rs2 == 5'd0) ? 32'd0 : fwd2 ? fwd_val : rf_rdata2;
 
     // ------------------------------------------------------------------
     // ALU and branch compare
@@ -169,26 +213,25 @@ module firn_rv32i #(
     end
 
     // ------------------------------------------------------------------
-    // Next PC, load/store address
+    // Jump targets, load/store address
     // ------------------------------------------------------------------
-    wire [31:0] pc_plus4 = pc + 32'd4;
-    wire [31:0] pc_rel   = pc + (op_jal ? imm_j : op_auipc ? imm_u : imm_b);
+    wire [31:0] pc_plus4 = ex_pc + 32'd4;
+    wire [31:0] pc_rel   = ex_pc + (op_jal ? imm_j : op_auipc ? imm_u : imm_b);
     wire [31:0] addr_sum = rs1_val + (op_store ? imm_s : imm_i);  // JALR, loads, stores
 
     wire        jump      = op_jal || op_jalr || (op_branch && br_taken);
     wire [31:0] jump_dest = op_jalr ? {addr_sum[31:1], 1'b0} : pc_rel;
-    wire [31:0] next_pc   = jump ? jump_dest : pc_plus4;
 
     // ------------------------------------------------------------------
     // Exceptions
     // ------------------------------------------------------------------
-    wire [1:0] ls_off   = addr_sum[1:0];
-    wire       ls_misal = (funct3[1:0] == 2'b01 && ls_off[0]) ||
-                          (funct3[1:0] == 2'b10 && ls_off != 2'b00);
+    wire [1:0] ls_off      = addr_sum[1:0];
+    wire       ls_misal    = (funct3[1:0] == 2'b01 && ls_off[0]) ||
+                             (funct3[1:0] == 2'b10 && ls_off != 2'b00);
     wire       jump_misal  = jump && jump_dest[1];
     wire       load_misal  = op_load && ls_misal;
     wire       store_misal = op_store && ls_misal;
-    wire       trap = !legal || is_ecall || is_ebreak || jump_misal || load_misal || store_misal;
+    wire       exception   = !legal || is_ecall || is_ebreak || jump_misal || load_misal || store_misal;
 
     reg [3:0] cause;
     always @* begin
@@ -200,12 +243,48 @@ module firn_rv32i #(
         else                  cause = 4'd11;
     end
 
-    wire exec  = state == S_EXEC;
-    wire do_ld = exec && op_load && !trap;
-    wire do_st = exec && op_store && !trap;
+    // ------------------------------------------------------------------
+    // Pipeline control
+    // ------------------------------------------------------------------
+    wire ex_run   = state == S_RUN && ex_valid;
+    wire in_load  = state == S_LOAD;
+    wire trap     = ex_run && exception;
+    wire ok       = ex_run && !exception;
+    wire do_ld    = ok && op_load;                 // first cycle of a load: ID holds
+    wire do_st    = ok && op_store;
+    wire redirect = ok && jump;
+    wire advance  = (state == S_RUN && !trap && !do_ld) || in_load;  // ID -> EX
+
+    assign imem_addr = rst      ? RESET_ADDR :
+                       redirect ? jump_dest  :
+                       advance  ? id_pc_plus4 : id_pc;
+
+    always @(posedge clk) begin
+        if (rst) begin
+            state        <= S_RUN;
+            id_pc        <= RESET_ADDR;
+            ex_valid     <= 1'b0;
+            halt_cause_q <= 4'd0;
+        end else begin
+            if (trap) begin
+                state        <= S_HALT;
+                halt_cause_q <= cause;
+            end else if (do_ld) begin
+                state <= S_LOAD;
+            end else if (in_load) begin
+                state <= S_RUN;
+            end
+            if (advance) begin
+                ex_valid <= !redirect;
+                ex_insn  <= imem_rdata;
+                ex_pc    <= id_pc;
+                id_pc    <= redirect ? jump_dest : id_pc_plus4;
+            end
+        end
+    end
 
     // ------------------------------------------------------------------
-    // Memory interfaces
+    // Memory interface
     // ------------------------------------------------------------------
     reg [3:0] byte_mask;
     always @* begin
@@ -225,23 +304,24 @@ module firn_rv32i #(
         endcase
     end
 
-    assign imem_addr  = rst ? RESET_ADDR : (exec && !trap && !op_load) ? next_pc : pc;
     assign dmem_re    = do_ld;
     assign dmem_we    = do_st ? byte_mask : 4'b0000;
     assign dmem_addr  = {addr_sum[31:2], 2'b00};
     assign dmem_wdata = store_data;
 
     // ------------------------------------------------------------------
-    // Load completion (state LOAD)
+    // Write-back: from EX, or from dmem_rdata in the LOAD cycle (the load
+    // is still in EX then, so rd and funct3 come from ex_insn).
     // ------------------------------------------------------------------
-    reg [4:0] ld_rd;
-    reg [2:0] ld_funct3;
     reg [1:0] ld_off;
+    always @(posedge clk) begin
+        if (do_ld) ld_off <= ls_off;
+    end
 
     wire [31:0] ld_shifted = dmem_rdata >> {ld_off, 3'b000};
     reg  [31:0] ld_value;
     always @* begin
-        case (ld_funct3)
+        case (funct3)
             3'b000:  ld_value = {{24{ld_shifted[7]}}, ld_shifted[7:0]};    // LB
             3'b001:  ld_value = {{16{ld_shifted[15]}}, ld_shifted[15:0]};  // LH
             3'b100:  ld_value = {24'd0, ld_shifted[7:0]};                  // LBU
@@ -250,9 +330,6 @@ module firn_rv32i #(
         endcase
     end
 
-    // ------------------------------------------------------------------
-    // Register write-back
-    // ------------------------------------------------------------------
     wire writes_rd = op_lui || op_auipc || op_jal || op_jalr || op_imm || op_reg;
 
     reg [31:0] ex_result;
@@ -263,50 +340,8 @@ module firn_rv32i #(
         else                        ex_result = alu_res;
     end
 
-    wire        in_load  = state == S_LOAD;
-    wire        rf_we    = !rst && (in_load || (exec && !trap && writes_rd));
-    wire [4:0]  rf_waddr = in_load ? ld_rd : rd;
-    wire [31:0] rf_wdata = in_load ? ld_value : ex_result;
-
-    always @(posedge clk) begin
-        if (rf_we && rf_waddr != 5'd0)
-            regs[rf_waddr] <= rf_wdata;
-    end
-
-    // ------------------------------------------------------------------
-    // Control state
-    // ------------------------------------------------------------------
-    always @(posedge clk) begin
-        if (rst) begin
-            state        <= S_EXEC;
-            pc           <= RESET_ADDR;
-            halt_cause_q <= 4'd0;
-        end else begin
-            case (state)
-                S_EXEC: begin
-                    if (trap) begin
-                        state        <= S_HALT;
-                        halt_cause_q <= cause;
-                    end else if (op_load) begin
-                        state <= S_LOAD;
-                        pc    <= pc_plus4;
-                    end else begin
-                        pc <= next_pc;
-                    end
-                end
-                S_LOAD:  state <= S_EXEC;
-                default: state <= S_HALT;
-            endcase
-        end
-    end
-
-    always @(posedge clk) begin
-        if (do_ld) begin
-            ld_rd     <= rd;
-            ld_funct3 <= funct3;
-            ld_off    <= ls_off;
-        end
-    end
+    assign wb_we  = !rst && rd != 5'd0 && (in_load || (ok && writes_rd));
+    assign wb_val = in_load ? ld_value : ex_result;
 
     assign halted     = state == S_HALT;
     assign halt_cause = halt_cause_q;
@@ -314,24 +349,18 @@ module firn_rv32i #(
 `ifdef FIRN_RVFI
     // ------------------------------------------------------------------
     // RVFI: an instruction is reported in the cycle after it retires.
-    // Non-loads retire in EXEC, loads at the end of LOAD.
+    // Loads retire at the end of the LOAD cycle, everything else in EX.
     // ------------------------------------------------------------------
     wire uses_rs1 = op_jalr || op_branch || op_load || op_store || op_imm || op_reg;
     wire uses_rs2 = op_branch || op_store || op_reg;
 
     reg [63:0] insn_count;
-    reg [31:0] ld_insn;
-    reg [31:0] ld_pc;
-    reg [4:0]  ld_rs1;
     reg [31:0] ld_rs1_val;
     reg [31:0] ld_addr;
     reg [3:0]  ld_rmask;
 
     always @(posedge clk) begin
         if (do_ld) begin
-            ld_insn    <= insn;
-            ld_pc      <= pc;
-            ld_rs1     <= rs1;
             ld_rs1_val <= rs1_val;
             ld_addr    <= dmem_addr;
             ld_rmask   <= byte_mask;
@@ -342,11 +371,11 @@ module firn_rv32i #(
         if (rst) begin
             rvfi_valid <= 1'b0;
             insn_count <= 64'd0;
-        end else if (exec && (trap || !op_load)) begin
+        end else if (trap || (ok && !op_load) || in_load) begin
             rvfi_valid     <= 1'b1;
             rvfi_order     <= insn_count;
             insn_count     <= insn_count + 64'd1;
-            rvfi_insn      <= insn;
+            rvfi_insn      <= ex_insn;
             rvfi_trap      <= trap;
             rvfi_halt      <= trap;
             rvfi_intr      <= 1'b0;
@@ -354,40 +383,17 @@ module firn_rv32i #(
             rvfi_ixl       <= 2'd1;
             rvfi_rs1_addr  <= uses_rs1 ? rs1 : 5'd0;
             rvfi_rs2_addr  <= uses_rs2 ? rs2 : 5'd0;
-            rvfi_rs1_rdata <= uses_rs1 ? rs1_val : 32'd0;
+            rvfi_rs1_rdata <= !uses_rs1 ? 32'd0 : in_load ? ld_rs1_val : rs1_val;
             rvfi_rs2_rdata <= uses_rs2 ? rs2_val : 32'd0;
-            rvfi_rd_addr   <= (!trap && writes_rd) ? rd : 5'd0;
-            rvfi_rd_wdata  <= (!trap && writes_rd && rd != 5'd0) ? ex_result : 32'd0;
-            rvfi_pc_rdata  <= pc;
-            rvfi_pc_wdata  <= trap ? pc : next_pc;
-            rvfi_mem_addr  <= do_st ? dmem_addr : 32'd0;
-            rvfi_mem_rmask <= 4'b0000;
+            rvfi_rd_addr   <= (!trap && (writes_rd || in_load)) ? rd : 5'd0;
+            rvfi_rd_wdata  <= wb_we ? wb_val : 32'd0;
+            rvfi_pc_rdata  <= ex_pc;
+            rvfi_pc_wdata  <= trap ? ex_pc : redirect ? jump_dest : pc_plus4;
+            rvfi_mem_addr  <= in_load ? ld_addr : do_st ? dmem_addr : 32'd0;
+            rvfi_mem_rmask <= in_load ? ld_rmask : 4'b0000;
             rvfi_mem_wmask <= dmem_we;
-            rvfi_mem_rdata <= 32'd0;
+            rvfi_mem_rdata <= in_load ? dmem_rdata : 32'd0;
             rvfi_mem_wdata <= do_st ? dmem_wdata : 32'd0;
-        end else if (in_load) begin
-            rvfi_valid     <= 1'b1;
-            rvfi_order     <= insn_count;
-            insn_count     <= insn_count + 64'd1;
-            rvfi_insn      <= ld_insn;
-            rvfi_trap      <= 1'b0;
-            rvfi_halt      <= 1'b0;
-            rvfi_intr      <= 1'b0;
-            rvfi_mode      <= 2'd3;
-            rvfi_ixl       <= 2'd1;
-            rvfi_rs1_addr  <= ld_rs1;
-            rvfi_rs2_addr  <= 5'd0;
-            rvfi_rs1_rdata <= ld_rs1_val;
-            rvfi_rs2_rdata <= 32'd0;
-            rvfi_rd_addr   <= ld_rd;
-            rvfi_rd_wdata  <= (ld_rd != 5'd0) ? ld_value : 32'd0;
-            rvfi_pc_rdata  <= ld_pc;
-            rvfi_pc_wdata  <= pc;
-            rvfi_mem_addr  <= ld_addr;
-            rvfi_mem_rmask <= ld_rmask;
-            rvfi_mem_wmask <= 4'b0000;
-            rvfi_mem_rdata <= dmem_rdata;
-            rvfi_mem_wdata <= 32'd0;
         end else begin
             rvfi_valid <= 1'b0;
         end
