@@ -13,5 +13,5 @@ no_squash	pc_fwd_ch0	s/ex_valid <= !redirect;/ex_valid <= 1'b1;/	taken branch do
 no_load_hold	pc_fwd_ch0	s/!trap && !do_ld)/!trap)/	ID does not hold while a load is in EX
 no_refetch	memcheck_imem	s/advance  ? id_pc_plus4 : id_pc;/id_pc_plus4;/	fetch does not hold during a load (held instruction not refetched)
 late_dmem_re	memcheck_dmem	s/assign dmem_re    = do_ld;/assign dmem_re    = in_load;/	load read enable one cycle late
-store_in_reset	memcheck_reset	s/wire ex_run   = !rst && /wire ex_run   = /	a store in EX commits while reset is high
+run_in_reset	memcheck_reset	s/wire ex_run   = !rst && /wire ex_run   = /	loads and stores in EX still run while reset is high
 store_on_trap	memcheck_trap	s/assign dmem_we    = do_st ?/assign dmem_we    = (ex_run \&\& op_store) ?/	a misaligned store still writes memory as it traps
