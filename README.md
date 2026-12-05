@@ -18,21 +18,21 @@ Built with AI coding agents; I set the requirements and reviewed the results.
 
 ## Results
 
-Every number below comes from CI run [47578647695](https://github.com/anthony-firn/firn-rv32i/actions/runs/47578647695) on commit
-`71e1dfd`, the last commit that changed the RTL.
+Every number below comes from CI run [47578960474](https://github.com/anthony-firn/firn-rv32i/actions/runs/47578960474) on commit
+`73146d9`, the last commit that changed the RTL.
 
 | CI job | result |
 |---|---|
-| riscv-formal ([YosysHQ/riscv-formal](https://github.com/YosysHQ/riscv-formal) at `c992aa6`, SymbiYosys BMC, boolector) | **@FORMAL_COUNT@ checks pass**: all 37 `insn_*` checks at depth 20, plus `ill`, `reg`, `pc_fwd`, `pc_bwd`, `causal`, `causal_mem`, `causal_io`, `unique`, `liveness`, `hang` and `cover` ([depths](#riscv-formal)) |
+| riscv-formal ([YosysHQ/riscv-formal](https://github.com/YosysHQ/riscv-formal) at `c992aa6`, SymbiYosys BMC, boolector) | **48/48 checks pass**: all 37 `insn_*` checks at depth 20, plus `ill`, `reg`, `pc_fwd`, `pc_bwd`, `causal`, `causal_mem`, `causal_io`, `unique`, `liveness`, `hang` and `cover` ([depths](#riscv-formal)) |
 | riscv-formal negative controls | **4/4 injected bugs caught**: each makes its check fail ([list](#negative-controls)) |
 | riscv-tests ([riscv-software-src/riscv-tests](https://github.com/riscv-software-src/riscv-tests) at `77a23fc`), Icarus Verilog | **42/42 rv32ui-p tests pass** by the tohost convention; `ma_data` traps by design (misaligned access is not supported; it halts with cause 4) |
 | C program (Fibonacci + CRC-32), GCC 13.2 `-march=rv32i -O2` | output matches `sw/expected.out`; exit code 0; 12,283 instructions in 15,044 cycles (CPI 1.22) |
-| iCE40 UP5K, yosys + nextpnr-ice40 | 1,710 of 5,280 logic cells (32%): 1,558 LUT4, 274 flip-flops, 20 of 30 block RAMs; **fmax 16.72 MHz, meets the 12 MHz target** |
-| ECP5 LFE5U-25F, yosys + nextpnr-ecp5 | 1,422 LUT4, 270 flip-flops, 6 DP16KD block RAMs; **fmax 46.29 MHz** (25 MHz target) |
+| iCE40 UP5K, yosys + nextpnr-ice40 | 1,724 of 5,280 logic cells (32%): 1,573 LUT4, 274 flip-flops, 20 of 30 block RAMs; **fmax 16.77 MHz, meets the 12 MHz target** |
+| ECP5 LFE5U-25F, yosys + nextpnr-ecp5 | 1,504 LUT4, 270 flip-flops, 6 DP16KD block RAMs; **fmax 45.54 MHz** (25 MHz target) |
 | Verilator 5.055 `--lint-only -Wall` | clean: core, core with RVFI, and SoC |
 
 The FPGA figures are for the whole SoC (core, 4 KiB of RAM, output
-register). The core alone, from yosys on iCE40, is 1,530 LUT4, 180
+register). The core alone, from yosys on iCE40, is 1,521 LUT4, 180
 flip-flops and 4 block RAMs (the register file). No board has been tested:
 these are synthesis and place-and-route results only.
 
