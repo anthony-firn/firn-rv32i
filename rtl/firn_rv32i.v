@@ -18,7 +18,8 @@
 //     RAM, so no other bypass is needed.
 //   * Control: IF fetches sequentially. A taken branch or jump in EX sends its
 //     target straight to imem_addr and turns the wrong-path instruction in ID
-//     into a bubble: one cycle of penalty.
+//     into a bubble: one cycle of penalty. FENCE.I does the same with pc+4,
+//     so the instruction after it is fetched after all earlier stores.
 //   * Loads: data memory is synchronous, so a load stays in EX for a second
 //     cycle (state LOAD) and writes back from dmem_rdata. ID holds, and
 //     re-reads the register file (with forwarding) at the end of that cycle.
@@ -126,6 +127,7 @@ module firn_rv32i #(
     wire op_imm    = opcode == 7'b0010011;
     wire op_reg    = opcode == 7'b0110011;
     wire op_fence  = opcode == 7'b0001111;
+    wire is_fencei = op_fence && funct3 == 3'b001;
     wire is_ecall  = ex_insn == 32'h0000_0073;
     wire is_ebreak = ex_insn == 32'h0010_0073;
 
@@ -215,11 +217,13 @@ module firn_rv32i #(
     // ------------------------------------------------------------------
     // Jump targets, load/store address
     // ------------------------------------------------------------------
+    // FENCE.I "jumps" to the next instruction: the word already fetched into
+    // ID may predate a store that is still in EX, so it is fetched again.
     wire [31:0] pc_plus4 = ex_pc + 32'd4;
-    wire [31:0] pc_rel   = ex_pc + (op_jal ? imm_j : op_auipc ? imm_u : imm_b);
+    wire [31:0] pc_rel   = ex_pc + (op_jal ? imm_j : op_auipc ? imm_u : is_fencei ? 32'd4 : imm_b);
     wire [31:0] addr_sum = rs1_val + (op_store ? imm_s : imm_i);  // JALR, loads, stores
 
-    wire        jump      = op_jal || op_jalr || (op_branch && br_taken);
+    wire        jump      = op_jal || op_jalr || (op_branch && br_taken) || is_fencei;
     wire [31:0] jump_dest = op_jalr ? {addr_sum[31:1], 1'b0} : pc_rel;
 
     // ------------------------------------------------------------------

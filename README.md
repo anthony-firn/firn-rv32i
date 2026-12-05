@@ -1,5 +1,7 @@
 # firn-rv32i
 
+[![CI](https://github.com/anthony-firn/firn-rv32i/actions/workflows/ci.yml/badge.svg)](https://github.com/anthony-firn/firn-rv32i/actions/workflows/ci.yml)
+
 A small RISC-V **RV32I** core in Verilog (machine mode only), verified the way
 open-source cores usually are, all in GitHub Actions:
 
@@ -16,58 +18,82 @@ Built with AI coding agents; I set the requirements and reviewed the results.
 
 ## Results
 
-@RESULTS@
+Every number below comes from CI run [47578647695](https://github.com/anthony-firn/firn-rv32i/actions/runs/47578647695) on commit
+`71e1dfd`, the last commit that changed the RTL.
+
+| CI job | result |
+|---|---|
+| riscv-formal ([YosysHQ/riscv-formal](https://github.com/YosysHQ/riscv-formal) at `c992aa6`, SymbiYosys BMC, boolector) | **@FORMAL_COUNT@ checks pass**: all 37 `insn_*` checks at depth 20, plus `ill`, `reg`, `pc_fwd`, `pc_bwd`, `causal`, `causal_mem`, `causal_io`, `unique`, `liveness`, `hang` and `cover` ([depths](#riscv-formal)) |
+| riscv-formal negative controls | **4/4 injected bugs caught**: each makes its check fail ([list](#negative-controls)) |
+| riscv-tests ([riscv-software-src/riscv-tests](https://github.com/riscv-software-src/riscv-tests) at `77a23fc`), Icarus Verilog | **42/42 rv32ui-p tests pass** by the tohost convention; `ma_data` traps by design (misaligned access is not supported; it halts with cause 4) |
+| C program (Fibonacci + CRC-32), GCC 13.2 `-march=rv32i -O2` | output matches `sw/expected.out`; exit code 0; 12,283 instructions in 15,044 cycles (CPI 1.22) |
+| iCE40 UP5K, yosys + nextpnr-ice40 | 1,710 of 5,280 logic cells (32%): 1,558 LUT4, 274 flip-flops, 20 of 30 block RAMs; **fmax 16.72 MHz, meets the 12 MHz target** |
+| ECP5 LFE5U-25F, yosys + nextpnr-ecp5 | 1,422 LUT4, 270 flip-flops, 6 DP16KD block RAMs; **fmax 46.29 MHz** (25 MHz target) |
+| Verilator 5.055 `--lint-only -Wall` | clean: core, core with RVFI, and SoC |
+
+The FPGA figures are for the whole SoC (core, 4 KiB of RAM, output
+register). The core alone, from yosys on iCE40, is 1,530 LUT4, 180
+flip-flops and 4 block RAMs (the register file). No board has been tested:
+these are synthesis and place-and-route results only.
 
 ## Design
 
-The core is one file, [`rtl/firn_rv32i.v`](rtl/firn_rv32i.v), about 350
-lines including the RVFI port.
+The core is one file, [`rtl/firn_rv32i.v`](rtl/firn_rv32i.v): about 400
+lines, a quarter of them the optional RVFI port. It is a three-stage
+pipeline built around synchronous memories, so instruction memory, data
+memory and the register file all map to FPGA block RAM.
 
 ```
-                                firn_rv32i
-           +---------------------------------------------------------------+
-           |                                                               |
-imem_rdata-+->[decode]-->[register file]-->[ALU, compare,]-->[write-back]  |
-(BRAM out) |     |        31 x 32 bit       [load/store  ]       ^         |
-           |     |        2 read, 1 write   [address     ]       |         |
-           |     v                               |   |           |         |
-           |  [trap detect] --> HALT             |   |   [LOAD: align,  ]  |
-           |  illegal, misaligned,               |   |   [sign/zero ext.]  |
-           |  ECALL, EBREAK                      |   |           ^         |
-           |                                     v   |           |         |
-imem_addr <+------------------------------[next PC]  +-----------|---------+-> dmem_addr, we, wdata
-           |   pc+4, branch/JAL target, JALR target              |         |
-           +-----------------------------------------------------|---------+
-                                                                 +---------<- dmem_rdata
-
-imem: synchronous read, address in cycle n, instruction in cycle n+1
-dmem: synchronous read, byte-enable write at the clock edge
+       IF                    ID                             EX
+ +-------------+     +-----------------+     +--------------------------------------+
+ | next PC mux |---->| instruction RAM |---->| ex_insn, ex_pc: decode               |
+ | (imem_addr) |     |   imem_rdata    |     |                                      |
+ +-------------+     |      | rs1, rs2 |     | rs1/rs2 value: register file RAM, or |
+    ^       ^        |      v          |     | the forwarding register              |
+    |       |        | register file   |---->|                                      |
+    |       |        | RAM, read port  |     | ALU, branch compare, load/store      |
+    |       |        +-----------------+     | address, trap detect --> HALT        |
+    |       |                                |                                      |
+    |       +----- id_pc + 4                 | write-back --> register file RAM     |
+    |                                        |            --> forwarding register   |
+    +------------- branch/jump target <------| taken: the ID instruction is squashed |
+                                             |                                      |
+                     data RAM <--------------| dmem_addr, dmem_we, dmem_wdata       |
+                         |                   |                                      |
+                         +------------------>| LOAD cycle: align, extend dmem_rdata |
+                                             +--------------------------------------+
 ```
 
 ### Pipeline and hazards
 
-- **Two stages, fetch and execute.** Instruction memory is synchronous (block
-  RAM). The core drives `imem_addr` with the address of the *next*
-  instruction, and the memory's output register holds it during the next
-  cycle. That register is the fetch/execute boundary; there is no fetch
-  buffer.
-- **Execute does everything else in one cycle**: decode, register read, ALU,
-  branch resolution, store, and register write-back at the clock edge.
-- **No control hazards.** Branches and jumps resolve in execute and feed the
-  next fetch address directly, so the fetched instruction is always the right
-  one and there is no branch penalty. The cost is a long combinational path
-  (block RAM output, decode, register read, adder and compare, next-PC mux,
-  block RAM address), which sets fmax.
-- **No data hazards.** Results are written at the end of execute, before the
-  next instruction reads registers. Loads take a second cycle (state LOAD)
-  because the data memory is synchronous: the load data is aligned,
-  extended and written back in that cycle while the next instruction is
-  fetched. Nothing else executes during LOAD, so no forwarding or interlock
-  is needed.
-- **CPI** is 1, except loads, which take 2.
-- **FENCE and FENCE.I are no-ops.** There is no cache, store buffer or
-  prefetch: a store is written at the edge that ends its execute cycle, before
-  any instruction after a FENCE.I is fetched.
+- **IF.** The core drives `imem_addr`; the instruction memory returns the
+  word on `imem_rdata` in the next cycle. The memory's output register is the
+  IF/ID pipeline register. Fetch is sequential (`id_pc + 4`) unless EX
+  redirects it.
+- **ID.** The instruction on `imem_rdata` addresses the register file, a
+  32 x 32 synchronous RAM with two read ports. Its values arrive in the next
+  cycle, together with the instruction, in EX.
+- **EX.** Decode, ALU, branch resolution, the load/store address, the store
+  itself and register write-back.
+- **Read-after-write.** The register file is read at the same clock edge at
+  which the instruction in EX writes back, and the RAM returns the old value
+  then. At that edge the core also records the written value in a forwarding
+  register and selects it in EX. Older writes are already in the RAM, so this
+  one bypass covers every case.
+- **Control.** A taken branch or jump in EX sends its target straight to
+  `imem_addr` and turns the wrong-path instruction in ID into a bubble: one
+  cycle of penalty. There is no branch prediction beyond "not taken".
+- **Loads.** Data memory is synchronous, so a load stays in EX for a second
+  cycle (state LOAD) and writes back from `dmem_rdata`. ID holds its
+  instruction (it is fetched again) and re-reads the register file, with
+  forwarding, at the end of that cycle.
+- **CPI** is 1, plus 1 for each taken branch, jump or FENCE.I and 1 for each
+  load.
+- **FENCE is a no-op; FENCE.I refetches.** There is no cache or store
+  buffer, and a store is written at the edge that ends its EX cycle. But the
+  instruction behind a FENCE.I was fetched at that same edge, so it may be
+  stale. FENCE.I therefore acts as a jump to pc+4: the ID instruction is
+  squashed and fetched again, after every earlier store.
 
 ### Exceptions and what isn't supported
 
@@ -102,7 +128,20 @@ and stores to trap.
 All checks are bounded model checks (BMC) with boolector. Depths are in
 cycles from reset:
 
-@FORMAL_TABLE@
+| check | what it shows | depth (cycles) |
+|---|---|---|
+| `insn_*` (37, one per RV32I instruction) | the instruction changes rd, the PC and memory as riscv-formal's ISA model says, and traps exactly when the model says | 20 |
+| `ill` | an all-zero instruction word traps with no side effects | 20 |
+| `reg` | every register read returns the last value written to that register | start 10, check 20 |
+| `pc_fwd`, `pc_bwd` | each instruction starts at the PC the previous one said comes next | start 10, check 30 |
+| `causal`, `causal_mem`, `causal_io` | no instruction retires before an older one that writes what it reads (register, memory, I/O) | start 10, check 30 |
+| `unique` | no two retired instructions share an `rvfi_order` number | 1 / 10 / 30 |
+| `liveness` | a non-halting instruction is always followed by another | 1 / 10 / 30 |
+| `hang` | the core retires instructions | 1 / 30 |
+| `cover` | four retired instructions, and a trapping one, are reachable | 1 / 20 |
+
+`reg` runs to 20 cycles rather than 30 because it is by far the slowest check
+(it tracks the whole register file).
 
 Not run, and why:
 
@@ -111,7 +150,18 @@ Not run, and why:
   the RVFI bus extension wired into the wrapper; not done in v0.
 - `fault`: the memory interface has no error response to model.
 
-@MUTANTS@
+#### Negative controls
+
+A passing check only means something if the check can fail.
+[`scripts/formal_mutants.sh`](scripts/formal_mutants.sh) injects four known
+bugs into a copy of the core and CI requires the matching check to fail:
+
+| injected bug | check | result |
+|---|---|---|
+| SUB computes ADD | `insn_sub_ch0` | caught (check fails) |
+| LB zero-extends instead of sign-extending | `insn_lb_ch0` | caught (check fails) |
+| no rs1 forwarding (read-after-write hazard) | `reg_ch0` | caught (check fails) |
+| taken branch does not squash the wrong-path instruction | `pc_fwd_ch0` | caught (check fails) |
 
 ### riscv-tests
 
@@ -144,9 +194,11 @@ the program halts on ECALL with exit code 0.
 [`fpga/soc_top.v`](fpga/soc_top.v) wraps the core with 4 KiB of block RAM
 (loaded with the C program) and an 8-bit output register. This is synthesis
 and place-and-route only: the I/O pins are unconstrained and no board has
-been tested. On iCE40, which has no LUT RAM, the register file is built from
-flip-flops and multiplexers and is most of the logic; ECP5 maps it to LUT
-RAM.
+been tested. The register file maps to block RAM (two copies, one per read
+port). The first version of this core read the register file
+combinationally, which on iCE40 (no LUT RAM) meant about a thousand
+flip-flops and wide multiplexers: 84% of the UP5K and under 12 MHz. Moving
+it into block RAM is why the core has an ID stage.
 
 ## Running it
 
@@ -178,9 +230,10 @@ The testbench takes `+trace` to print every retired instruction from RVFI.
   the stated depth; they are not unbounded proofs.
 - The memory interface assumes a fixed one-cycle latency (block RAM). A
   slower external bus would need a stall input.
-- The single-cycle execute path limits fmax.
+- EX does all its work in one cycle, which limits fmax (see What's next).
 - Self-modifying code needs FENCE.I between the store and the modified
-  instruction, as the ISA requires.
+  instruction, as the ISA requires: the next instruction is already fetched
+  when a store executes.
 - FPGA numbers come from synthesis and place-and-route only.
 
 ## What's next
@@ -189,13 +242,16 @@ The testbench takes `+trace` to print every retired instruction from RVFI.
   handler, the stock riscv-tests "p" environment and the `rv32mi` tests run,
   and riscv-formal's CSR checks apply.
 - Interrupts (timer and external).
-- A three-stage pipeline with a block-RAM register file and forwarding, to cut
-  iCE40 LUTs and raise fmax.
+- Shorter critical path: the taken-branch redirect goes from the register
+  file output through the comparator to the instruction RAM address in one
+  cycle. Registering the redirect (one more cycle of branch penalty) or
+  adding a small branch predictor would raise fmax.
 - A stall/ready memory interface and riscv-formal's bus checks.
 - riscv-arch-test (RISCOF) signature tests alongside riscv-tests.
-- A Tiny Tapeout fit: a 32 x 32 flip-flop register file alone is far larger
-  than one tile, so this would mean RV32E (16 registers), a narrower or
-  bit-serial datapath, and program memory outside the chip.
+- A Tiny Tapeout fit. There is no block RAM there, so the 32 x 32 register
+  file becomes flip-flops, which alone is far larger than one tile. A fit
+  would mean RV32E (16 registers), a narrower or bit-serial datapath, and
+  program memory outside the chip.
 
 ## License
 
