@@ -73,7 +73,7 @@ module soc_top #(
         if (ram_we[1]) dram[d_idx][15:8]  <= dmem_wdata[15:8];
         if (ram_we[2]) dram[d_idx][23:16] <= dmem_wdata[23:16];
         if (ram_we[3]) dram[d_idx][31:24] <= dmem_wdata[31:24];
-        dmem_rdata <= dram[d_idx];
+        if (dmem_re) dmem_rdata <= dram[d_idx];   // read enable of the block RAM
     end
 
     // Output register: the low byte of any word store to the I/O region
@@ -85,7 +85,7 @@ module soc_top #(
 
     // Address bits above the 4 KiB RAM are not decoded.
     wire unused_ok = &{1'b0, imem_addr[31:12], imem_addr[1:0], dmem_addr[31:29],
-                       dmem_addr[27:12], dmem_addr[1:0], dmem_re, halt_cause, 1'b0};
+                       dmem_addr[27:12], dmem_addr[1:0], halt_cause, 1'b0};
 endmodule
 
 `default_nettype wire

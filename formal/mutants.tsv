@@ -1,0 +1,17 @@
+# Negative controls: known bugs injected into a copy of rtl/firn_rv32i.v.
+# scripts/formal_mutants.sh requires the named check to FAIL on each one;
+# CI also runs riscv-tests on no_refetch and requires rv32ui-p-lb to fail.
+# Tab-separated: id, check, sed expression, description.
+sub_is_add	insn_sub_ch0	s/? diff\[31:0\] : rs1_val + alu_b/? rs1_val + alu_b : rs1_val + alu_b/	SUB computes ADD
+lb_zero_ext	insn_lb_ch0	s/ld_value = {{24{ld_shifted\[7\]}}, ld_shifted\[7:0\]};/ld_value = {24'd0, ld_shifted[7:0]};/	LB zero-extends instead of sign-extending
+sb_mask	insn_sb_ch0	s/2'b00:   byte_mask = 4'b0001 << ls_off;/2'b00:   byte_mask = 4'b0001;/	SB byte enable not shifted to the byte address
+jalr_bit0	insn_jalr_ch0	s/op_jalr ? {addr_sum\[31:1\], 1'b0} : pc_rel/op_jalr ? addr_sum : pc_rel/	JALR does not clear bit 0 of the target
+no_jump_misal	insn_jal_ch0	s/jump_misal  = jump && jump_dest\[1\];/jump_misal  = 1'b0;/	jump to a misaligned target does not trap
+no_load_misal	insn_lw_ch0	s/load_misal  = op_load && ls_misal;/load_misal  = 1'b0;/	misaligned load does not trap
+no_fwd	reg_ch0	s/fwd1 ? fwd_val : rf_rdata1/rf_rdata1/	no rs1 forwarding (read-after-write hazard)
+no_squash	pc_fwd_ch0	s/ex_valid <= !redirect;/ex_valid <= 1'b1;/	taken branch does not squash the wrong-path instruction
+no_load_hold	pc_fwd_ch0	s/!trap && !do_ld)/!trap)/	ID does not hold while a load is in EX
+no_refetch	memcheck_imem	s/advance  ? id_pc_plus4 : id_pc;/id_pc_plus4;/	fetch does not hold during a load (held instruction not refetched)
+late_dmem_re	memcheck_dmem	s/assign dmem_re    = do_ld;/assign dmem_re    = in_load;/	load read enable one cycle late
+store_in_reset	memcheck_reset	s/wire ex_run   = !rst && /wire ex_run   = /	a store in EX commits while reset is high
+store_on_trap	memcheck_trap	s/assign dmem_we    = do_st ?/assign dmem_we    = (ex_run \&\& op_store) ?/	a misaligned store still writes memory as it traps

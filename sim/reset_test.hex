@@ -1,0 +1,6 @@
+// Reset test program (make reset-test). The testbench pulses reset for one
+// cycle while the instruction at +reset_at_pc is in EX, then the program
+// runs again from address 0.
+05500093  // 0x00  addi x1, x0, 0x55
+10102023  // 0x04  sw   x1, 0x100(x0)
+00000073  // 0x08  ecall

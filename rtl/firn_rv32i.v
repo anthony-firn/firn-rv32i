@@ -250,8 +250,10 @@ module firn_rv32i #(
     // ------------------------------------------------------------------
     // Pipeline control
     // ------------------------------------------------------------------
-    wire ex_run   = state == S_RUN && ex_valid;
-    wire in_load  = state == S_LOAD;
+    // Nothing commits while rst is high: no register write, no load or
+    // store, no RVFI report (formal/memcheck.sv, task "reset").
+    wire ex_run   = !rst && state == S_RUN && ex_valid;
+    wire in_load  = !rst && state == S_LOAD;
     wire trap     = ex_run && exception;
     wire ok       = ex_run && !exception;
     wire do_ld    = ok && op_load;                 // first cycle of a load: ID holds
@@ -344,7 +346,7 @@ module firn_rv32i #(
         else                        ex_result = alu_res;
     end
 
-    assign wb_we  = !rst && rd != 5'd0 && (in_load || (ok && writes_rd));
+    assign wb_we  = rd != 5'd0 && (in_load || (ok && writes_rd));
     assign wb_val = in_load ? ld_value : ex_result;
 
     assign halted     = state == S_HALT;

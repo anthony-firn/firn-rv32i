@@ -7,11 +7,20 @@
 // Plusargs:
 //   +hex=<file>        program image (required)
 //   +tohost=<hex>      address of the riscv-tests `tohost` word to watch
+//   +lasttest=<hex>    address of the word where the riscv-tests env stores
+//                      the number of the last test case run before passing
+//   +reset_at_pc=<hex> pulse reset for one cycle the first time the
+//                      instruction at this address is in EX (reset test)
 //   +console=<file>    write console output to a file instead of stdout
 //   +max_cycles=<n>    timeout (default 1000000)
 //   +trace             print every retired instruction (from RVFI)
 // The run ends when the core halts (ECALL, EBREAK or an exception) and prints
 //   HALT cause=<mcause> pc=<pc> tohost=<value> tohost_written=<0|1> exit=<code> cycles=<n> instret=<n>
+// followed by " last_test=<n>" when +lasttest is given.
+//
+// Data memory is read only when the core asks with dmem_re; in any other
+// cycle dmem_rdata is X. Any data-memory access or register write while the
+// core is in reset is reported as an ERROR and ends the run.
 
 `timescale 1ns / 1ps
 `default_nettype none
@@ -22,6 +31,16 @@ module tb;
     reg clk = 1'b0;
     reg rst = 1'b1;
     always #5 clk = ~clk;
+
+    // Reset seen by the core: power-on reset, or the one-cycle pulse of
+    // +reset_at_pc. The pulse depends only on core registers, so there is no
+    // combinational loop through the core's rst gating.
+    reg  [31:0] reset_pc;
+    reg         have_reset_pc;
+    reg         reset_pulsed;
+    wire        reset_pulse = have_reset_pc && !reset_pulsed && !rst &&
+                              dut.state == 2'd0 && dut.ex_valid && dut.ex_pc == reset_pc;
+    wire        core_rst = rst || reset_pulse;
 
     reg [31:0] mem [0:MEM_WORDS-1];
 
@@ -59,7 +78,7 @@ module tb;
 
     firn_rv32i dut (
         .clk            (clk),
-        .rst            (rst),
+        .rst            (core_rst),
         .imem_addr      (imem_addr),
         .imem_rdata     (imem_rdata),
         .dmem_re        (dmem_re),
@@ -99,6 +118,9 @@ module tb;
     reg [8*256-1:0] consfile;
     reg [31:0]      tohost_addr;
     reg             have_tohost;
+    reg [31:0]      lasttest_addr;
+    reg             have_lasttest;
+    reg [31:0]      lasttest_val;
     reg [31:0]      tohost_val;
     reg             tohost_written;
     reg [31:0]      exit_code;
@@ -115,7 +137,7 @@ module tb;
 
     always @(posedge clk) begin
         imem_rdata <= mem[imem_addr[15:2]];
-        dmem_rdata <= io_sel ? 32'd0 : mem[d_idx];
+        dmem_rdata <= !dmem_re ? 32'hxxxx_xxxx : io_sel ? 32'd0 : mem[d_idx];
         if (!io_sel) begin
             if (dmem_we[0]) mem[d_idx][7:0]   <= dmem_wdata[7:0];
             if (dmem_we[1]) mem[d_idx][15:8]  <= dmem_wdata[15:8];
@@ -128,6 +150,24 @@ module tb;
         if (have_tohost && dmem_we != 4'b0000 && dmem_addr == tohost_addr) begin
             tohost_val     <= dmem_wdata;
             tohost_written <= 1'b1;
+        end
+        if (have_lasttest && dmem_we != 4'b0000 && dmem_addr == lasttest_addr)
+            lasttest_val <= dmem_wdata;
+    end
+
+    // ------------------------------------------------------------------
+    // Reset: nothing may be written or read while the core is in reset
+    // ------------------------------------------------------------------
+    always @(posedge clk) begin
+        if (reset_pulse) begin
+            $display("RESET pc=%08x insn=%08x dmem_we=%b dmem_re=%b rf_we=%b",
+                     dut.ex_pc, dut.ex_insn, dmem_we, dmem_re, dut.wb_we);
+            reset_pulsed <= 1'b1;
+        end
+        if (core_rst && (dmem_we != 4'b0000 || dmem_re || dut.wb_we)) begin
+            $display("ERROR: write or read during reset: dmem_we=%b dmem_re=%b rf_we=%b",
+                     dmem_we, dmem_re, dut.wb_we);
+            $finish;
         end
     end
 
@@ -142,6 +182,10 @@ module tb;
         end
         $readmemh(hexfile, mem);
         have_tohost    = $value$plusargs("tohost=%h", tohost_addr);
+        have_lasttest  = $value$plusargs("lasttest=%h", lasttest_addr);
+        lasttest_val   = 32'd0;
+        have_reset_pc  = $value$plusargs("reset_at_pc=%h", reset_pc);
+        reset_pulsed   = 1'b0;
         tohost_val     = 32'd0;
         tohost_written = 1'b0;
         exit_code      = 32'hffff_ffff;
@@ -168,8 +212,10 @@ module tb;
                              rvfi_mem_addr, rvfi_mem_rmask, rvfi_mem_wmask, rvfi_trap);
             end
             if (halted) begin
-                $display("HALT cause=%0d pc=%08x tohost=%08x tohost_written=%0d exit=%0d cycles=%0d instret=%0d",
-                         halt_cause, last_pc, tohost_val, tohost_written, exit_code, cycles, instret);
+                $write("HALT cause=%0d pc=%08x tohost=%08x tohost_written=%0d exit=%0d cycles=%0d instret=%0d",
+                       halt_cause, last_pc, tohost_val, tohost_written, exit_code, cycles, instret);
+                if (have_lasttest) $write(" last_test=%0d", lasttest_val);
+                $write("\n");
                 if (console_fd != 32'h8000_0001) $fclose(console_fd);
                 $finish;
             end

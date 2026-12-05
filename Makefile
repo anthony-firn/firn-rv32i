@@ -10,7 +10,8 @@ RTL       := rtl/firn_rv32i.v
 SW_CFLAGS := -march=rv32i -mabi=ilp32 -O2 -ffreestanding -nostdlib -nostartfiles \
              -Wall -Wextra -Werror -ffunction-sections
 
-.PHONY: lint program riscv-tests formal-gen formal formal-mutants fpga-ice40 fpga-ecp5 clean
+.PHONY: lint program reset-test decode-test riscv-tests riscv-tests-negative formal-gen formal formal-mutants \
+        fpga-ice40 fpga-ecp5 clean
 
 lint:
 	verilator --lint-only -Wall --top-module firn_rv32i $(RTL)
@@ -37,15 +38,43 @@ program: $(BUILD)/tb.vvp $(BUILD)/program.hex
 	diff -u sw/expected.out $(BUILD)/program.out
 	grep -q '^HALT cause=11 .* exit=0 ' $(BUILD)/program.log
 
+# Pulse reset for one cycle with a store, then an ADDI, in EX: the testbench
+# stops with an ERROR if memory or the register file is written (or memory
+# read) during reset. Each run must then restart and halt on ECALL.
+reset-test: $(BUILD)/tb.vvp
+	for pc in 4 0; do \
+	  vvp -n $(BUILD)/tb.vvp +hex=sim/reset_test.hex +reset_at_pc=$$pc +max_cycles=100 | tee $(BUILD)/reset-$$pc.log; \
+	  grep -q '^RESET pc=0000000'$$pc' .* dmem_we=0000 dmem_re=0 rf_we=0$$' $(BUILD)/reset-$$pc.log || exit 1; \
+	  grep -q '^HALT cause=11 ' $(BUILD)/reset-$$pc.log || exit 1; \
+	done
+
+# Every opcode x funct3 x six funct7 values, plus SYSTEM and MISC-MEM words:
+# the core must flag exactly the encodings outside RV32I/Zifencei as illegal.
+$(BUILD)/decode_tb.vvp: sim/decode_tb.v $(RTL) | $(BUILD)
+	iverilog -g2012 -o $@ sim/decode_tb.v $(RTL)
+
+decode-test: $(BUILD)/decode_tb.vvp
+	python3 scripts/decode_vectors.py $(BUILD)/decode_vectors.hex
+	vvp -n $(BUILD)/decode_tb.vvp +vectors=$(BUILD)/decode_vectors.hex | tee $(BUILD)/decode.log
+	n=$$(wc -l < $(BUILD)/decode_vectors.hex); grep -q "^DECODE vectors=$$n .* mismatches=0$$" $(BUILD)/decode.log
+
 riscv-tests:
 	scripts/run_riscv_tests.sh $(RISCV_TESTS) $(BUILD)/riscv-tests
 
-# Copy the core into a riscv-formal checkout and generate the checks.
+# Negative control for the pass rule: on a core that does not refetch the
+# held instruction during a load, riscv-tests must fail, lb included.
+riscv-tests-negative: | $(BUILD)
+	scripts/mutate.sh no_refetch $(BUILD)/no_refetch.v
+	! RTL=$(BUILD)/no_refetch.v scripts/run_riscv_tests.sh $(RISCV_TESTS) $(BUILD)/riscv-tests-no-refetch \
+	  > $(BUILD)/riscv-tests-no-refetch.log 2>&1
+	grep -E '^rv32ui-[a-z_]+ +(PASS|FAIL)' $(BUILD)/riscv-tests-no-refetch.log | cut -c1-150
+	tail -n1 $(BUILD)/riscv-tests-no-refetch.log
+	grep -qE '^rv32ui-lb +FAIL' $(BUILD)/riscv-tests-no-refetch.log
+
+# Copy the core into a riscv-formal checkout and generate the checks
+# (riscv-formal's, plus formal/memcheck.sby).
 formal-gen:
-	rm -rf $(RISCV_FORMAL)/cores/firn_rv32i
-	mkdir -p $(RISCV_FORMAL)/cores/firn_rv32i
-	cp $(RTL) formal/wrapper.sv formal/checks.cfg $(RISCV_FORMAL)/cores/firn_rv32i/
-	cd $(RISCV_FORMAL)/cores/firn_rv32i && python3 ../../checks/genchecks.py
+	scripts/formal_gen.sh $(RISCV_FORMAL) firn_rv32i $(RTL)
 
 # Run every check (or CHECKS="..."), then fail unless each one reports PASS.
 formal: formal-gen

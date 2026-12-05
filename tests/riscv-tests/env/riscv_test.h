@@ -8,6 +8,10 @@
 // but writes tohost directly and then executes ECALL, which halts the core:
 //   tohost = 1                  test passed
 //   tohost = (TESTNUM << 1) | 1 test TESTNUM failed
+// Before passing, a test also stores TESTNUM, the number of the last test
+// case it ran, to firn_last_test. scripts/run_riscv_tests.sh requires it to
+// equal the highest test_<n> label in the ELF, so a test that jumps to
+// "pass" early (for example through a wrong branch target) does not pass.
 // Test bodies and test_macros.h come unchanged from upstream riscv-tests.
 
 #ifndef _ENV_FIRN_RV32I_H
@@ -47,6 +51,7 @@ _start:                                                                 \
 
 #define RVTEST_PASS                                                     \
         fence;                                                          \
+        sw TESTNUM, firn_last_test, t5;                                 \
         li TESTNUM, 1;                                                  \
         li a7, 93;                                                      \
         li a0, 0;                                                       \
@@ -70,6 +75,8 @@ _start:                                                                 \
         .pushsection .tohost,"aw",@progbits;                            \
         .align 6; .global tohost; tohost: .dword 0; .size tohost, 8;    \
         .align 6; .global fromhost; fromhost: .dword 0; .size fromhost, 8;\
+        .align 6; .global firn_last_test; firn_last_test: .word 0;      \
+        .size firn_last_test, 4;                                        \
         .popsection;                                                    \
         .align 4; .global begin_signature; begin_signature:
 

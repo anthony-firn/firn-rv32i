@@ -1,5 +1,8 @@
 /* Linker script for riscv-tests on firn_rv32i: reset address 0, 64 KiB of
-   simulated memory. Same section order as riscv-test-env p/link.ld. */
+   simulated memory.
+   Adapted from riscv-test-env p/link.ld (BSD-3-Clause, see
+   LICENSE.riscv-test-env in this directory): only the base address
+   changed. */
 OUTPUT_ARCH( "riscv" )
 ENTRY(_start)
 

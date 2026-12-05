@@ -21,6 +21,7 @@ env:
   RISCV_FORMAL_COMMIT: c992aa61fdfe0846c5ed90324c596202a1c69b76  # YosysHQ/riscv-formal main, 2026-07-15
   RISCV_TESTS_COMMIT: 77a23fc344f6c89305c95d58aa4cf959f7d014b0   # riscv-software-src/riscv-tests master, 2026-12-04
   FORMAL_SHARDS: 2
+  FORMAL_CHECKS: 52  # 37 insn_* + 11 other riscv-formal checks + memcheck imem, dmem, reset, trap
 
 jobs:
   lint:
@@ -89,12 +90,12 @@ jobs:
           merge-multiple: true
       - run: |
           status=0
-          python3 scripts/formal_summary.py formal-*.tsv > summary.md || status=$?
+          python3 scripts/formal_summary.py --expect "$FORMAL_CHECKS" formal-*.tsv > summary.md || status=$?
           cat summary.md | tee -a "$GITHUB_STEP_SUMMARY"
           exit $status
 
   formal-mutants:
-    name: riscv-formal negative controls (injected bugs)
+    name: formal negative controls (injected bugs)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -111,6 +112,14 @@ jobs:
       - run: make formal-mutants RISCV_FORMAL=riscv-formal
       - if: always()
         run: cat mutants.md >> "$GITHUB_STEP_SUMMARY" || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: formal-mutant-traces
+          path: |
+            mutants.md
+            mutant-logs/
+          if-no-files-found: ignore
 
   riscv-tests:
     name: riscv-tests rv32ui (Icarus Verilog)
@@ -129,11 +138,13 @@ jobs:
       - uses: ./.github/actions/oss-cad-suite
       - uses: ./.github/actions/riscv-gcc
       - run: make riscv-tests RISCV_TESTS=riscv-tests
+      - name: Negative control (core without the load refetch must fail, lb included)
+        run: make riscv-tests-negative RISCV_TESTS=riscv-tests
       - if: always()
         run: cat build/riscv-tests/results.md >> "$GITHUB_STEP_SUMMARY" || true
 
   program:
-    name: C program (Fibonacci + CRC-32)
+    name: Simulation (C program, reset and decode tests)
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -143,6 +154,8 @@ jobs:
       - uses: ./.github/actions/oss-cad-suite
       - uses: ./.github/actions/riscv-gcc
       - run: make program
+      - run: make reset-test
+      - run: make decode-test
       - if: always()
         run: |
           {
@@ -151,6 +164,7 @@ jobs:
             cat build/program.out
             echo '```'
             grep '^HALT' build/program.log
+            grep -h '^RESET\|^DECODE' build/reset-*.log build/decode.log
           } >> "$GITHUB_STEP_SUMMARY" || true
 
   fpga:
