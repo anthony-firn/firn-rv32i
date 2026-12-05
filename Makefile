@@ -10,7 +10,7 @@ RTL       := rtl/firn_rv32i.v
 SW_CFLAGS := -march=rv32i -mabi=ilp32 -O2 -ffreestanding -nostdlib -nostartfiles \
              -Wall -Wextra -Werror -ffunction-sections
 
-.PHONY: lint program reset-test decode-test riscv-tests riscv-tests-negative formal-gen formal formal-mutants \
+.PHONY: lint program reset-test decode-test decode-test-negative riscv-tests riscv-tests-negative formal-gen formal formal-mutants \
         fpga-ice40 fpga-ecp5 clean
 
 lint:
@@ -57,6 +57,17 @@ decode-test: $(BUILD)/decode_tb.vvp
 	python3 scripts/decode_vectors.py $(BUILD)/decode_vectors.hex
 	vvp -n $(BUILD)/decode_tb.vvp +vectors=$(BUILD)/decode_vectors.hex | tee $(BUILD)/decode.log
 	n=$$(wc -l < $(BUILD)/decode_vectors.hex); grep -q "^DECODE vectors=$$n .* mismatches=0$$" $(BUILD)/decode.log
+
+# Negative control for the decode test: a decoder that also accepts
+# M-extension encodings (accepts_mul in formal/mutants.tsv) must fail it.
+decode-test-negative: | $(BUILD)
+	scripts/mutate.sh accepts_mul $(BUILD)/accepts_mul.v
+	iverilog -g2012 -o $(BUILD)/decode_tb_accepts_mul.vvp sim/decode_tb.v $(BUILD)/accepts_mul.v
+	python3 scripts/decode_vectors.py $(BUILD)/decode_vectors.hex
+	vvp -n $(BUILD)/decode_tb_accepts_mul.vvp +vectors=$(BUILD)/decode_vectors.hex > $(BUILD)/decode-accepts_mul.log
+	grep '^MISMATCH\|^DECODE' $(BUILD)/decode-accepts_mul.log
+	grep -q '^DECODE vectors=' $(BUILD)/decode-accepts_mul.log
+	! grep -q '^DECODE .* mismatches=0$$' $(BUILD)/decode-accepts_mul.log
 
 riscv-tests:
 	scripts/run_riscv_tests.sh $(RISCV_TESTS) $(BUILD)/riscv-tests

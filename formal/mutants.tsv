@@ -1,6 +1,8 @@
 # Negative controls: known bugs injected into a copy of rtl/firn_rv32i.v.
-# scripts/formal_mutants.sh requires the named check to FAIL on each one;
-# CI also runs riscv-tests on no_refetch and requires rv32ui-p-lb to fail.
+# scripts/formal_mutants.sh requires the named formal check to FAIL on each
+# one. Rows whose check starts with "sim:" are simulation controls, run by
+# the Makefile target named after the colon (make decode-test-negative).
+# CI also runs riscv-tests on no_refetch and requires rv32ui-lb to fail.
 # Tab-separated: id, check, sed expression, description.
 sub_is_add	insn_sub_ch0	s/? diff\[31:0\] : rs1_val + alu_b/? rs1_val + alu_b : rs1_val + alu_b/	SUB computes ADD
 lb_zero_ext	insn_lb_ch0	s/ld_value = {{24{ld_shifted\[7\]}}, ld_shifted\[7:0\]};/ld_value = {24'd0, ld_shifted[7:0]};/	LB zero-extends instead of sign-extending
@@ -15,3 +17,5 @@ no_refetch	memcheck_imem	s/advance  ? id_pc_plus4 : id_pc;/id_pc_plus4;/	fetch d
 late_dmem_re	memcheck_dmem	s/assign dmem_re    = do_ld;/assign dmem_re    = in_load;/	load read enable one cycle late
 run_in_reset	memcheck_reset	s/wire ex_run   = !rst && /wire ex_run   = /	loads and stores in EX still run while reset is high
 store_on_trap	memcheck_trap	s/assign dmem_we    = do_st ?/assign dmem_we    = (ex_run \&\& op_store) ?/	a misaligned store still writes memory as it traps
+load_wb_in_reset	memcheck_reset	s/wire in_load  = !rst && /wire in_load  = /	a load's write-back still happens while reset is high
+accepts_mul	sim:decode-test-negative	s/(op_reg    && (funct7 == 7'b0000000/(op_reg    \&\& (funct7 == 7'b0000000 || funct7 == 7'b0000001/	decoder accepts M-extension (funct7 = 0000001) encodings

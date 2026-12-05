@@ -23,7 +23,7 @@ mkdir -p "$LOGS"
 fail=0; total=0; caught=0
 
 while IFS=$'\t' read -r -u 3 id check _expr desc; do
-  [[ -z "$id" || "$id" == \#* ]] && continue
+  [[ -z "$id" || "$id" == \#* || "$check" == sim:* ]] && continue
   total=$((total + 1))
   echo "=== $id: $desc (expect $check to FAIL)"
   "$ROOT/scripts/mutate.sh" "$id" "$RF/$CORE.v"

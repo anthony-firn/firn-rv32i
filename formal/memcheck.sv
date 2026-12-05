@@ -14,6 +14,7 @@
 //   dmem   every load returns what the last store to that address wrote,
 //          read from memory at the time the core asked for it with dmem_re
 //   reset  while reset is high the core neither writes nor reads data memory
+//          and does not write the register file
 //   trap   an instruction that traps neither writes nor reads data memory
 //          (riscv-formal's insn checks only compare the trap itself)
 //
@@ -125,10 +126,16 @@ module testbench (
 `endif
 
 `ifdef FIRN_CHECK_RESET
+	// The register-file write enable is internal to the core. A wire with the
+	// hierconn attribute and the hierarchical name uut.wb_we is connected to
+	// it when the design is flattened (prep -flatten).
+	(* hierconn *) wire \uut.wb_we ;
+
 	always @* begin
 		if (reset) begin
 			assert (dmem_we == 4'b0000);
 			assert (!dmem_re);
+			assert (!\uut.wb_we );
 		end
 	end
 `endif

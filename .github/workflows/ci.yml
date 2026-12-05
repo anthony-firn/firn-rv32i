@@ -156,6 +156,8 @@ jobs:
       - run: make program
       - run: make reset-test
       - run: make decode-test
+      - name: Negative control (decoder that accepts M-extension encodings must fail)
+        run: make decode-test-negative
       - if: always()
         run: |
           {

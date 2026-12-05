@@ -23,8 +23,11 @@ cp "$ROOT/formal/memcheck.sv" "$ROOT/formal/memcheck.sby" "$DIR/checks/"
 cp "$RTL" "$DIR/checks/firn_rv32i.v"
 tasks="imem dmem reset trap"
 sed -i "s/^all:/all:$(printf ' memcheck_%s' $tasks)/" "$DIR/checks/makefile"
+# Each task gets its own workdir (-d). Without -d, SBY keeps one status
+# database for all tasks of a .sby file and each task deletes it on start
+# (-f), so tasks run in parallel by make -j can fail with an SQLite error.
 for t in $tasks; do
-  printf 'memcheck_%s: memcheck_%s/status\nmemcheck_%s/status:\n\tsby -f memcheck.sby %s\n.PHONY: memcheck_%s\n' \
-    "$t" "$t" "$t" "$t" "$t" >> "$DIR/checks/makefile"
+  printf 'memcheck_%s: memcheck_%s/status\nmemcheck_%s/status:\n\tsby -f -d memcheck_%s memcheck.sby %s\n.PHONY: memcheck_%s\n' \
+    "$t" "$t" "$t" "$t" "$t" "$t" >> "$DIR/checks/makefile"
 done
 echo "Added $(wc -w <<< "$tasks") memory/reset checks."
