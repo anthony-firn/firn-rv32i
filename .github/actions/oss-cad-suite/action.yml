@@ -1,0 +1,35 @@
+name: Set up OSS CAD Suite
+description: >
+  Download a pinned YosysHQ OSS CAD Suite release (yosys, sby, solvers,
+  nextpnr, iverilog, verilator), check its sha256 and put it on PATH.
+inputs:
+  date:
+    description: Release date (tag 2026-12-04, file ...-20261204.tgz)
+    default: "2026-12-04"
+  sha256:
+    description: sha256 of oss-cad-suite-linux-x64-<date>.tgz
+    default: "264161fdcdbefe7b6d8decb1152d89803fc4d5219ca766b839954f8823564c69"
+runs:
+  using: composite
+  steps:
+    - name: Download, verify and unpack
+      shell: bash
+      env:
+        OCS_DATE: ${{ inputs.date }}
+        OCS_SHA256: ${{ inputs.sha256 }}
+      run: |
+        set -euo pipefail
+        file="oss-cad-suite-linux-x64-${OCS_DATE//-/}.tgz"
+        curl -fsSL --retry 3 -o "$RUNNER_TEMP/$file" \
+          "https://github.com/YosysHQ/oss-cad-suite-build/releases/download/${OCS_DATE}/${file}"
+        echo "${OCS_SHA256}  $RUNNER_TEMP/$file" | sha256sum -c -
+        tar -xzf "$RUNNER_TEMP/$file" -C "$RUNNER_TEMP"
+        rm "$RUNNER_TEMP/$file"
+        echo "$RUNNER_TEMP/oss-cad-suite/bin" >> "$GITHUB_PATH"
+    - name: Tool versions
+      shell: bash
+      run: |
+        yosys -V
+        verilator --version
+        iverilog -V 2>/dev/null | head -n1
+        nextpnr-ice40 --version 2>&1 | head -n1

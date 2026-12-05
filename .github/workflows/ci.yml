@@ -1,0 +1,165 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  RISCV_FORMAL_COMMIT: c992aa61fdfe0846c5ed90324c596202a1c69b76  # YosysHQ/riscv-formal main, 2026-07-15
+  RISCV_TESTS_COMMIT: 77a23fc344f6c89305c95d58aa4cf959f7d014b0   # riscv-software-src/riscv-tests master, 2026-12-04
+  FORMAL_SHARDS: 4
+
+jobs:
+  lint:
+    name: Lint (verilator -Wall)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/oss-cad-suite
+      - run: make lint
+
+  formal:
+    name: riscv-formal (shard ${{ matrix.shard }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: YosysHQ/riscv-formal
+          ref: ${{ env.RISCV_FORMAL_COMMIT }}
+          path: riscv-formal
+          persist-credentials: false
+      - uses: ./.github/actions/oss-cad-suite
+      - run: make formal-gen RISCV_FORMAL=riscv-formal
+      - name: Run checks
+        run: |
+          SHARD=${{ matrix.shard }}/$FORMAL_SHARDS RESULTS=formal-${{ matrix.shard }}.tsv \
+            scripts/formal_run.sh riscv-formal/cores/firn_rv32i/checks
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: formal-results-${{ matrix.shard }}
+          path: formal-${{ matrix.shard }}.tsv
+          if-no-files-found: ignore
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: formal-logs-${{ matrix.shard }}
+          path: |
+            riscv-formal/cores/firn_rv32i/checks/*/logfile.txt
+            riscv-formal/cores/firn_rv32i/checks/*/engine_*/trace*.vcd
+          if-no-files-found: ignore
+
+  formal-summary:
+    name: riscv-formal summary
+    needs: formal
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8.0.2
+        with:
+          pattern: formal-results-*
+          merge-multiple: true
+      - run: |
+          status=0
+          python3 scripts/formal_summary.py formal-*.tsv > summary.md || status=$?
+          cat summary.md | tee -a "$GITHUB_STEP_SUMMARY"
+          exit $status
+
+  riscv-tests:
+    name: riscv-tests rv32ui (Icarus Verilog)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          repository: riscv-software-src/riscv-tests
+          ref: ${{ env.RISCV_TESTS_COMMIT }}
+          path: riscv-tests
+          persist-credentials: false
+      - uses: ./.github/actions/oss-cad-suite
+      - uses: ./.github/actions/riscv-gcc
+      - run: make riscv-tests RISCV_TESTS=riscv-tests
+      - if: always()
+        run: cat build/riscv-tests/results.md >> "$GITHUB_STEP_SUMMARY" || true
+
+  program:
+    name: C program (Fibonacci + CRC-32)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/oss-cad-suite
+      - uses: ./.github/actions/riscv-gcc
+      - run: make program
+      - if: always()
+        run: |
+          {
+            echo '### Program output'
+            echo '```'
+            cat build/program.out
+            echo '```'
+            grep '^HALT' build/program.log
+          } >> "$GITHUB_STEP_SUMMARY" || true
+
+  fpga:
+    name: FPGA (${{ matrix.arch }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [ice40, ecp5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/oss-cad-suite
+      - uses: ./.github/actions/riscv-gcc
+      - run: make fpga-${{ matrix.arch }} | tee fpga-report.md
+      - if: always()
+        run: |
+          sed -n '/^###/,$p' fpga-report.md >> "$GITHUB_STEP_SUMMARY" || true
+          grep -h -A12 'Device utilisation' build/nextpnr-*.log || true
+          grep -h 'Max frequency' build/nextpnr-*.log || true
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7.0.2
+        with:
+          name: fpga-${{ matrix.arch }}
+          path: |
+            build/stat-*.json
+            build/report-*.json
+            build/*.log
+          if-no-files-found: ignore
