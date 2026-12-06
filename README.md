@@ -9,8 +9,9 @@ open-source cores usually are, all in GitHub Actions:
   RV32I instruction checks plus its register, PC, causality, uniqueness and
   liveness checks; riscv-formal's instruction- and data-memory checks against
   a block-RAM memory model; and reset and trap checks;
-- **negative controls**: 13 injected bugs, each of which must make its check
-  fail;
+- **negative controls**: 14 injected bugs, each of which must make its
+  formal check fail, and broken cores that the riscv-tests and decode-test
+  runs must reject;
 - the **riscv-tests** `rv32ui` suite in Icarus Verilog, in a CSR-free test
   environment;
 - a **C program** (Fibonacci and CRC-32) built with RISC-V GCC and run in
@@ -24,16 +25,16 @@ Built with AI coding agents; I set the requirements and reviewed the results.
 
 ## Results
 
-Every number below comes from CI run [47583569458](https://github.com/anthony-firn/firn-rv32i/actions/runs/47583569458) on commit
-`5343029`, the last commit that changed anything but this README.
+Every number below comes from CI run [47585340584](https://github.com/anthony-firn/firn-rv32i/actions/runs/47585340584) on commit
+`3c5e109`, the last commit that changed anything but this README.
 
 | CI job | result |
 |---|---|
 | Formal: [YosysHQ/riscv-formal](https://github.com/YosysHQ/riscv-formal) at `c992aa6`, SymbiYosys BMC, boolector | **52/52 checks pass**: riscv-formal's 37 RV32I `insn_*` checks at depth 20, plus `ill`, `reg`, `pc_fwd`, `pc_bwd`, `causal`, `causal_mem`, `causal_io`, `unique`, `liveness`, `hang` and `cover`, plus `memcheck_imem`, `memcheck_dmem`, `memcheck_reset` and `memcheck_trap` ([depths and what is not covered](#riscv-formal)) |
-| Formal negative controls | **13/13 injected bugs caught**: each makes its check fail, and the failing assertion is shown ([list](#negative-controls)) |
+| Formal negative controls | **14/14 injected bugs caught**: each makes its check fail, and the failing assertion is shown ([list](#negative-controls)) |
 | riscv-tests ([riscv-software-src/riscv-tests](https://github.com/riscv-software-src/riscv-tests) at `77a23fc`), Icarus Verilog, CSR-free env | **42/42 rv32ui tests pass** by the tohost convention, each after its last test case; `ma_data` traps by design (misaligned access is not supported; it halts with cause 4). Negative control: a core without the load refetch fails 12 of 42, `lb` included |
 | C program (Fibonacci + CRC-32), GCC 13.2 `-march=rv32i -O2` | output matches `sw/expected.out`; exit code 0; 12,283 instructions in 15,044 cycles (CPI 1.22) |
-| Reset and decode tests, Icarus Verilog | no write or read during a reset pulse with `sw` or `addi` in EX; 6,158 encodings decoded as legal or illegal exactly as the reference says (0 mismatches) |
+| Reset and decode tests, Icarus Verilog | no write or read during a reset pulse with `sw` or `addi` in EX; 6,158 encodings decoded as legal or illegal exactly as the reference says (0 mismatches). Negative control: a decoder that accepts M-extension encodings gets 8 mismatches |
 | iCE40 UP5K, yosys + nextpnr-ice40, seed 1, I/O unconstrained | 1,707 of 5,280 logic cells (32%): 1,528 LUT4, 182 carry cells (SB_CARRY), 270 flip-flops, 20 of 30 block RAMs; **fmax 16.70 MHz, meets the 12 MHz target** |
 | ECP5 LFE5U-25F, yosys + nextpnr-ecp5, seed 1, I/O unconstrained | 1,427 LUT4, 95 carry cells (CCU2C), 270 flip-flops, 6 DP16KD block RAMs; **fmax 45.65 MHz** (25 MHz target) |
 | Verilator 5.055 `--lint-only -Wall` | clean: core, core with RVFI, and SoC |
@@ -153,7 +154,9 @@ one cycle arrives in the next), and reset is random after the first cycle:
   with `dmem_re`, one cycle later, so sampling load data at the wrong time
   fails.
 - `memcheck_reset`: while reset is high the core neither writes nor reads
-  data memory.
+  data memory and does not write the register file (its write enable is
+  reached through a hierarchical reference, connected when the design is
+  flattened).
 - `memcheck_trap`: a trapping instruction neither writes nor reads data
   memory.
 
@@ -187,6 +190,10 @@ What the formal checks do not cover:
   register write is gated by the no-exception condition.
 - riscv-formal's own checks apply reset only in the first cycle. Only the
   four `memcheck_*` checks apply it in the middle of a run.
+- The instruction-memory model in `memcheck_imem` is read-only: stores do not
+  change what is fetched. FENCE.I and self-modifying code are therefore
+  covered only in simulation, by the riscv-tests `fence_i` test.
+- The `memcheck_*` checks are bounded at 20 cycles, like the `insn_*` checks.
 
 Not run, and why:
 
@@ -218,12 +225,15 @@ uploaded as the `formal-mutant-traces` artifact.
 | ID does not hold while a load is in EX | `pc_fwd_ch0` | `rvfi_pc_fwd_check.sv:41` `` assert(`rvformal_addr_eq(expect_pc, pc_rdata)); `` |
 | fetch does not hold during a load (held instruction not refetched) | `memcheck_imem` | `rvfi_imem_check.sv:44` `assert(insn[31:16] == imem_data);` |
 | load read enable one cycle late | `memcheck_dmem` | `rvfi_dmem_check.sv:37` `assert(dmem_shadow[i*8 +: 8] == rvfi_mem_rdata[i*8 +: 8]);` |
-| loads and stores in EX still run while reset is high | `memcheck_reset` | `memcheck.sv:131` `assert (!dmem_re);` |
-| a misaligned store still writes memory as it traps | `memcheck_trap` | `memcheck.sv:144` `assert (!dmem_active_q);` |
+| loads and stores in EX still run while reset is high | `memcheck_reset` | `memcheck.sv:138` `assert (!\uut.wb_we );` |
+| a misaligned store still writes memory as it traps | `memcheck_trap` | `memcheck.sv:151` `assert (!dmem_active_q);` |
+| a load's write-back still happens while reset is high | `memcheck_reset` | `memcheck.sv:138` `assert (!\uut.wb_we );` |
 
 The refetch and read-enable bugs change only `imem_addr` and `dmem_re`, which
 the riscv-formal wrapper does not observe, so none of the 48 riscv-formal
-checks can see them; the `memcheck_*` checks exist for bugs like these.
+checks can see them; the `memcheck_*` checks exist for bugs like these. The
+last bug's only effect in a reset cycle is a register write, so it shows that
+the `wb_we` assertion is connected to the core.
 
 ### riscv-tests
 
@@ -245,7 +255,9 @@ stores the test number to a second word just before reporting a pass. Without
 that check a control-flow bug can pass a test: on a core that skipped the
 refetch during a load, `lb` jumped from its first failing compare straight
 to the pass code and reported a pass after test case 2, though its last test
-case is 19.
+case is 19. The check proves that the last test case was reached, not that
+every case ran: a bug that jumped forward into the last case would still
+pass.
 
 `ma_data` tests hardware support for misaligned loads and stores. The ISA
 allows those accesses to trap instead, and this core does, so CI requires
@@ -278,7 +290,10 @@ the program halts on ECALL with exit code 0.
   fields): 6,158 words. Each runs on a freshly reset core, which must halt
   with cause 2 exactly when [`scripts/decode_vectors.py`](scripts/decode_vectors.py),
   written from the ISA manual's opcode tables rather than from the RTL, says
-  the word is not RV32I or Zifencei.
+  the word is not RV32I or Zifencei. Negative control: a decoder that also
+  accepts M-extension encodings (`accepts_mul` in
+  [`formal/mutants.tsv`](formal/mutants.tsv)) must fail it; it gets 8
+  mismatches.
 
 ### FPGA
 
